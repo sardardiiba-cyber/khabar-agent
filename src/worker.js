@@ -70,10 +70,12 @@ async function poll(env) {
   const config = await settings(env.DB);
   let discovered = 0, duplicates = 0, published = 0;
   const errors = [];
-  const dailyLimit = Math.max(1, Number.parseInt(config.daily_limit || "20", 10) || 20);
-  const todayCount = await env.DB.prepare(
+  const parsedDailyLimit = Number.parseInt(config.daily_limit ?? "0", 10);
+  // A daily_limit of 0 or a negative value means no application-level daily cap.
+  const dailyLimit = Number.isFinite(parsedDailyLimit) && parsedDailyLimit > 0 ? parsedDailyLimit : 0;
+  const todayCount = dailyLimit > 0 ? await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM posts WHERE date(created_at)=date('now')"
-  ).first();
+  ).first() : null;
   let dailyCount = Number(todayCount?.n || 0);
 
   for (const source of list.results || []) {
@@ -82,7 +84,7 @@ async function poll(env) {
       if (!response.ok) throw new Error("HTTP " + response.status);
       const xml = await response.text();
       for (const item of parseFeed(xml).slice(0, 10).reverse()) {
-        if (dailyCount >= dailyLimit) break;
+        if (dailyLimit > 0 && dailyCount >= dailyLimit) break;
         const fingerprint = await digest(item.link);
         const existing = await env.DB.prepare(
           "SELECT id FROM posts WHERE source_url=? OR content_hash=?"
