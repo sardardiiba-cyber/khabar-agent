@@ -30,5 +30,5 @@ INSERT OR IGNORE INTO settings(key, value) VALUES
  ('channel_name', 'نام کانال خبری شما'),
  ('channel_link', 'https://eitaa.com/your_channel'),
  ('signature', '📡 خبرهای مهم را از کانال ما دنبال کنید'),
- ('poll_minutes', '15'),
- ('daily_limit', '20');
+ ('poll_minutes', '3'),
+ ('daily_limit', '0');
