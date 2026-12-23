@@ -75,9 +75,17 @@ async function sendEitaa(env, text) {
   return response.json();
 }
 
-async function poll(env) {
-  const list = await env.DB.prepare("SELECT * FROM sources WHERE enabled=1 AND kind='rss'").all();
+async function poll(env, force = false) {
   const config = await settings(env.DB);
+  const pollMinutes = Math.max(3, Number.parseInt(config.poll_minutes || "3", 10) || 3);
+  const lastPoll = Number.parseInt(config.last_poll_at || "0", 10) || 0;
+  const now = Math.floor(Date.now() / 1000);
+  if (!force && lastPoll && now - lastPoll < pollMinutes * 60) {
+    return { skipped: true, reason: "هنوز زمان بررسی بعدی نرسیده است.", nextInSeconds: pollMinutes * 60 - (now - lastPoll), discovered: 0, duplicates: 0, published: 0, errors: [] };
+  }
+  await env.DB.prepare("INSERT INTO settings(key,value) VALUES('last_poll_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(String(now)).run();
+  const list = await env.DB.prepare("SELECT * FROM sources WHERE enabled=1 AND kind='rss'").all();
   let discovered = 0, duplicates = 0, published = 0;
   const errors = [];
   const parsedDailyLimit = Number.parseInt(config.daily_limit ?? "0", 10);
@@ -162,7 +170,7 @@ async function getApi(request, env) {
     const result = await env.DB.prepare("SELECT id,title,body,status,source_url,created_at FROM posts ORDER BY id DESC LIMIT 50").all();
     return json(result.results || []);
   }
-  if (url.pathname === "/api/run" && request.method === "POST") return json(await poll(env));
+  if (url.pathname === "/api/run" && request.method === "POST") return json(await poll(env, true));
   if (url.pathname === "/api/settings" && request.method === "GET") return json(await settings(env.DB));
   if (url.pathname === "/api/settings" && request.method === "POST") {
     const data = await request.json();
@@ -183,15 +191,16 @@ const page = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><me
 </style><main class="wrap"><header class="hero"><h1>🗞️ خبرنگار</h1><div>دستیار مدیریت کانال خبری</div><p class="muted">نسخه آغازین · دریافت RSS و آماده‌سازی خبر</p></header>
 <div class="grid"><section class="card"><div class="muted">وضعیت</div><div class="stat" id="status">بررسی…</div></section><section class="card"><div class="muted">مطالب ذخیره‌شده</div><div class="stat" id="count">—</div></section><section class="card"><div class="muted">انتشار خودکار</div><div class="stat" id="publish">خاموش</div></section></div>
 <div class="grid"><section class="card"><h3>افزودن منبع RSS</h3><input id="sourceName" placeholder="نام منبع"><input id="sourceUrl" placeholder="https://... نشانی RSS"><button onclick="addSource()">ثبت منبع</button></section>
-<section class="card"><h3>تنظیمات کانال</h3><input id="channel_name" placeholder="نام کانال"><input id="channel_link" placeholder="لینک کانال"><textarea id="signature" rows="3" placeholder="امضای انتهای خبر"></textarea><button onclick="saveSettings()">ذخیره تنظیمات</button></section></div>
+<section class="card"><h3>تنظیمات کانال</h3><input id="channel_name" placeholder="نام کانال"><input id="channel_link" placeholder="لینک کانال"><textarea id="signature" rows="3" placeholder="امضای انتهای خبر"></textarea><label>فاصله بررسی منابع (دقیقه، حداقل ۳)<input id="poll_minutes" type="number" min="3" step="1" value="3"></label><label>سقف خبر روزانه (۰ یعنی بدون سقف)<input id="daily_limit" type="number" min="0" step="1" value="0"></label><button onclick="saveSettings()">ذخیره تنظیمات</button></section></div>
 <section class="card"><h3>منابع</h3><div id="sources"></div></section><section class="card" style="margin-top:14px"><div class="row"><h3 style="flex:1">آخرین مطالب</h3><button onclick="runNow()">بررسی همین حالا</button></div><div id="posts"></div></section>
 <p class="muted">توکن‌ها باید فقط در Secrets سرویس ذخیره شوند. انتشار تا زمان تنظیم و آزمایش خاموش بماند.</p></main>
 <script>
 async function req(path,opts={}){const key=sessionStorage.getItem('khabar_key')||prompt('رمز مدیریت را وارد کنید');if(!key)throw Error('رمز وارد نشد');sessionStorage.setItem('khabar_key',key);const headers={...(opts.headers||{}),'content-type':'application/json','Authorization':'Bearer '+key};const response=await fetch(path,{...opts,headers});if(response.status===401){sessionStorage.removeItem('khabar_key');throw Error('رمز مدیریت اشتباه است یا تنظیم نشده است')}const data=await response.json();if(!response.ok)throw Error(data.error||'خطا');return data}
-async function load(){try{const [health,sources,posts,config]=await Promise.all([req('/api/health'),req('/api/sources'),req('/api/posts'),req('/api/settings')]);status.textContent='فعال';count.textContent=health.posts;publish.textContent=health.publishEnabled?'روشن':'خاموش';document.getElementById('sources').innerHTML=sources.map(s=>'<div class="item"><b>'+s.name+'</b><br><a href="'+s.url+'" target="_blank" rel="noopener">'+s.url+'</a><button onclick="removeSource('+s.id+')">حذف</button></div>').join('')||'منبعی ثبت نشده است';document.getElementById('posts').innerHTML=posts.map(p=>'<div class="item"><b>'+p.title+'</b><p>'+p.body.slice(0,220).replaceAll('<','&lt;')+'…</p><span class="tag">'+p.status+'</span></div>').join('')||'هنوز خبری دریافت نشده است';for(const k of ['channel_name','channel_link','signature'])document.getElementById(k).value=config[k]||''}catch(e){status.textContent='نیازمند تنظیم رمز یا پایگاه داده';console.error(e)}}
+function esc(v){return String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]))}
+async function load(){try{const [health,sources,posts,config]=await Promise.all([req('/api/health'),req('/api/sources'),req('/api/posts'),req('/api/settings')]);status.textContent='فعال';count.textContent=health.posts;publish.textContent=health.publishEnabled?'روشن':'خاموش';document.getElementById('sources').innerHTML=sources.map(s=>'<div class="item"><b>'+esc(s.name)+'</b><br><a href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.url)+'</a><button onclick="removeSource('+Number(s.id)+')">حذف</button></div>').join('')||'منبعی ثبت نشده است';document.getElementById('posts').innerHTML=posts.map(p=>'<div class="item"><b>'+esc(p.title)+'</b><p>'+esc(p.body.slice(0,220))+'…</p><span class="tag">'+esc(p.status)+'</span></div>').join('')||'هنوز خبری دریافت نشده است';for(const k of ['channel_name','channel_link','signature','poll_minutes','daily_limit'])document.getElementById(k).value=config[k]||''}catch(e){status.textContent='نیازمند تنظیم رمز یا پایگاه داده';console.error(e)}}
 async function addSource(){try{await req('/api/sources',{method:'POST',body:JSON.stringify({name:sourceName.value,url:sourceUrl.value})});sourceName.value='';sourceUrl.value='';load()}catch(e){alert(e.message)}}
 async function removeSource(id){if(confirm('منبع حذف شود؟')){await req('/api/sources/'+id,{method:'DELETE'});load()}}
-async function saveSettings(){const data={};for(const k of ['channel_name','channel_link','signature'])data[k]=document.getElementById(k).value;await req('/api/settings',{method:'POST',body:JSON.stringify(data)});alert('ذخیره شد')}
+async function saveSettings(){const data={};for(const k of ['channel_name','channel_link','signature'])data[k]=document.getElementById(k).value;data.poll_minutes=String(Math.max(3,Number(document.getElementById('poll_minutes').value)||3));data.daily_limit=String(Math.max(0,Number(document.getElementById('daily_limit').value)||0));await req('/api/settings',{method:'POST',body:JSON.stringify(data)});alert('تنظیمات ذخیره شد؛ اجرای زمان‌بندی‌شده مطابق فاصله انتخابی و Cron سه‌دقیقه‌ای انجام می‌شود.')}
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
 load();
 </script></html>`;
