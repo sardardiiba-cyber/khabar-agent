@@ -70,6 +70,11 @@ async function poll(env) {
   const config = await settings(env.DB);
   let discovered = 0, duplicates = 0, published = 0;
   const errors = [];
+  const dailyLimit = Math.max(1, Number.parseInt(config.daily_limit || "20", 10) || 20);
+  const todayCount = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM posts WHERE date(created_at)=date('now')"
+  ).first();
+  let dailyCount = Number(todayCount?.n || 0);
 
   for (const source of list.results || []) {
     try {
@@ -77,6 +82,7 @@ async function poll(env) {
       if (!response.ok) throw new Error("HTTP " + response.status);
       const xml = await response.text();
       for (const item of parseFeed(xml).slice(0, 10).reverse()) {
+        if (dailyCount >= dailyLimit) break;
         const fingerprint = await digest(item.link);
         const existing = await env.DB.prepare(
           "SELECT id FROM posts WHERE source_url=? OR content_hash=?"
@@ -88,6 +94,7 @@ async function poll(env) {
           "INSERT INTO posts(source_id,source_title,source_url,content_hash,title,body,status) VALUES(?,?,?,?,?,?,?)"
         ).bind(source.id, item.title, item.link, fingerprint, post.title, post.body, "draft").run();
         discovered++;
+        dailyCount++;
 
         if (env.PUBLISH_ENABLED === "true" && env.EITAAYAR_TOKEN && env.EITAA_CHAT_ID) {
           const sent = await sendEitaa(env, post.body);
