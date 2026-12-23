@@ -28,12 +28,22 @@ function readTag(xml, tag) {
 }
 
 function parseFeed(xml) {
-  const items = [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(x => x[1]);
-  return items.map(item => ({
+  const rssItems = [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(x => x[1]);
+  const atomItems = [...xml.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)].map(x => x[1]);
+  const rss = rssItems.map(item => ({
     title: readTag(item, "title") || "خبر جدید",
     link: readTag(item, "link"),
     description: readTag(item, "description") || readTag(item, "content:encoded")
-  })).filter(x => x.link);
+  }));
+  const atom = atomItems.map(item => {
+    const linkMatch = item.match(/<link\b[^>]*href=["']([^"']+)["'][^>]*>/i);
+    return {
+      title: readTag(item, "title") || "خبر جدید",
+      link: linkMatch ? linkMatch[1] : readTag(item, "id"),
+      description: readTag(item, "summary") || readTag(item, "content")
+    };
+  });
+  return [...rss, ...atom].filter(x => x.link);
 }
 
 async function settings(db) {
@@ -83,7 +93,7 @@ async function poll(env) {
       const response = await fetch(source.url, { headers: { "User-Agent": "KhabarAgent/0.1" } });
       if (!response.ok) throw new Error("HTTP " + response.status);
       const xml = await response.text();
-      for (const item of parseFeed(xml).slice(0, 10).reverse()) {
+      for (const item of parseFeed(xml).reverse()) {
         if (dailyLimit > 0 && dailyCount >= dailyLimit) break;
         const fingerprint = await digest(item.link);
         const existing = await env.DB.prepare(
