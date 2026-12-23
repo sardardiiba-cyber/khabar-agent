@@ -8,7 +8,7 @@ crons = ["*/15 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "khabar_db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "c6de9575-badb-4bb3-a66e-a00db3d7d666"
 
 [vars]
 PUBLISH_ENABLED = "false"
