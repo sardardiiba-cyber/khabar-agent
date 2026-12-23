@@ -1,0 +1,192 @@
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+};
+
+const json = (data, status = 200) => new Response(JSON.stringify(data), {
+  status, headers: { "content-type": "application/json; charset=utf-8", ...cors }
+});
+
+async function digest(value) {
+  const bytes = new TextEncoder().encode(value);
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(hash)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+function decodeXml(value = "") {
+  return value.replace(/<!\[CDATA\[|\]\]>/g, "")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function readTag(xml, tag) {
+  const safe = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = xml.match(new RegExp("<" + safe + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + safe + ">", "i"));
+  return match ? decodeXml(match[1]) : "";
+}
+
+function parseFeed(xml) {
+  const items = [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(x => x[1]);
+  return items.map(item => ({
+    title: readTag(item, "title") || "خبر جدید",
+    link: readTag(item, "link"),
+    description: readTag(item, "description") || readTag(item, "content:encoded")
+  })).filter(x => x.link);
+}
+
+async function settings(db) {
+  const result = await db.prepare("SELECT key,value FROM settings").all();
+  return Object.fromEntries((result.results || []).map(x => [x.key, x.value]));
+}
+
+function preparePost(item, source, config) {
+  const description = (item.description || "").slice(0, 1100);
+  const body = [
+    "📰 " + item.title,
+    description,
+    "🔎 منبع: " + source.name,
+    item.link,
+    config.signature || "",
+    config.channel_link || ""
+  ].filter(Boolean).join("\n\n");
+  return { title: item.title, body };
+}
+
+async function sendEitaa(env, text) {
+  const endpoint = "https://eitaayar.ir/api/" + env.EITAAYAR_TOKEN + "/sendMessage";
+  const form = new URLSearchParams({ chat_id: env.EITAA_CHAT_ID, text });
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form
+  });
+  return response.json();
+}
+
+async function poll(env) {
+  const list = await env.DB.prepare("SELECT * FROM sources WHERE enabled=1 AND kind='rss'").all();
+  const config = await settings(env.DB);
+  let discovered = 0, duplicates = 0, published = 0;
+  const errors = [];
+
+  for (const source of list.results || []) {
+    try {
+      const response = await fetch(source.url, { headers: { "User-Agent": "KhabarAgent/0.1" } });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const xml = await response.text();
+      for (const item of parseFeed(xml).slice(0, 10).reverse()) {
+        const fingerprint = await digest(item.link);
+        const existing = await env.DB.prepare(
+          "SELECT id FROM posts WHERE source_url=? OR content_hash=?"
+        ).bind(item.link, fingerprint).first();
+        if (existing) { duplicates++; continue; }
+
+        const post = preparePost(item, source, config);
+        const result = await env.DB.prepare(
+          "INSERT INTO posts(source_id,source_title,source_url,content_hash,title,body,status) VALUES(?,?,?,?,?,?,?)"
+        ).bind(source.id, item.title, item.link, fingerprint, post.title, post.body, "draft").run();
+        discovered++;
+
+        if (env.PUBLISH_ENABLED === "true" && env.EITAAYAR_TOKEN && env.EITAA_CHAT_ID) {
+          const sent = await sendEitaa(env, post.body);
+          if (sent && (sent.ok === true || sent.status === "success")) {
+            await env.DB.prepare("UPDATE posts SET status='published',published_at=CURRENT_TIMESTAMP WHERE id=?")
+              .bind(result.meta.last_row_id).run();
+            published++;
+          } else {
+            errors.push(source.name + ": پاسخ ارسال ناموفق بود");
+          }
+        }
+      }
+    } catch (error) {
+      errors.push(source.name + ": " + error.message);
+    }
+  }
+  return { discovered, duplicates, published, errors };
+}
+
+async function getApi(request, env) {
+  const url = new URL(request.url);
+  if (request.method === "OPTIONS") return new Response(null, { headers: cors });
+
+  if (url.pathname === "/api/health") {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM posts").first();
+    return json({ ok: true, service: "khabar-agent", posts: row?.n || 0, publishEnabled: env.PUBLISH_ENABLED === "true" });
+  }
+
+  if (!env.ADMIN_PASSWORD || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_PASSWORD) {
+    return json({ error: "رمز مدیریت نامعتبر است یا تنظیم نشده است." }, 401);
+  }
+
+  if (url.pathname === "/api/sources" && request.method === "GET") {
+    const result = await env.DB.prepare("SELECT * FROM sources ORDER BY id DESC").all();
+    return json(result.results || []);
+  }
+  if (url.pathname === "/api/sources" && request.method === "POST") {
+    const data = await request.json();
+    if (!data.name || !data.url || !/^https?:\/\//i.test(data.url)) return json({ error: "نام و نشانی RSS معتبر لازم است." }, 400);
+    try {
+      await env.DB.prepare("INSERT INTO sources(name,url,kind,enabled) VALUES(?,?,'rss',1)")
+        .bind(data.name.trim(), data.url.trim()).run();
+      return json({ ok: true });
+    } catch {
+      return json({ error: "این منبع قبلاً ثبت شده یا نشانی آن نامعتبر است." }, 409);
+    }
+  }
+  if (url.pathname.startsWith("/api/sources/") && request.method === "DELETE") {
+    await env.DB.prepare("DELETE FROM sources WHERE id=?").bind(Number(url.pathname.split("/").pop())).run();
+    return json({ ok: true });
+  }
+  if (url.pathname === "/api/posts" && request.method === "GET") {
+    const result = await env.DB.prepare("SELECT id,title,body,status,source_url,created_at FROM posts ORDER BY id DESC LIMIT 50").all();
+    return json(result.results || []);
+  }
+  if (url.pathname === "/api/run" && request.method === "POST") return json(await poll(env));
+  if (url.pathname === "/api/settings" && request.method === "GET") return json(await settings(env.DB));
+  if (url.pathname === "/api/settings" && request.method === "POST") {
+    const data = await request.json();
+    for (const [key, value] of Object.entries(data)) {
+      if (["channel_name", "channel_link", "signature", "poll_minutes", "daily_limit"].includes(key)) {
+        await env.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+          .bind(key, String(value)).run();
+      }
+    }
+    return json({ ok: true });
+  }
+  return json({ error: "یافت نشد" }, 404);
+}
+
+const page = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>خبرنگار</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fb;color:#172033;font-family:Tahoma,Arial,sans-serif}.wrap{max-width:1000px;margin:auto;padding:20px}.hero{background:linear-gradient(135deg,#102b46,#176b68);color:white;padding:24px;border-radius:18px}.muted{color:#64748b;font-size:13px}.hero .muted{color:#d7e8e8}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:16px 0}.card{background:white;border:1px solid #e4e9f1;border-radius:15px;padding:16px}.stat{font-size:26px;font-weight:bold;margin-top:8px}input,textarea,button{font:inherit;width:100%;padding:11px;border:1px solid #d6deea;border-radius:9px;margin:6px 0}button{background:#176b68;color:white;border:0;cursor:pointer;font-weight:bold}.row{display:flex;gap:8px;align-items:center}.row button{width:auto}.item{border-bottom:1px solid #edf0f5;padding:11px 0}a{color:#176b68;word-break:break-all}.tag{font-size:12px;background:#e8f1f0;padding:4px 8px;border-radius:20px}
+</style><main class="wrap"><header class="hero"><h1>🗞️ خبرنگار</h1><div>دستیار مدیریت کانال خبری</div><p class="muted">نسخه آغازین · دریافت RSS و آماده‌سازی خبر</p></header>
+<div class="grid"><section class="card"><div class="muted">وضعیت</div><div class="stat" id="status">بررسی…</div></section><section class="card"><div class="muted">مطالب ذخیره‌شده</div><div class="stat" id="count">—</div></section><section class="card"><div class="muted">انتشار خودکار</div><div class="stat" id="publish">خاموش</div></section></div>
+<div class="grid"><section class="card"><h3>افزودن منبع RSS</h3><input id="sourceName" placeholder="نام منبع"><input id="sourceUrl" placeholder="https://... نشانی RSS"><button onclick="addSource()">ثبت منبع</button></section>
+<section class="card"><h3>تنظیمات کانال</h3><input id="channel_name" placeholder="نام کانال"><input id="channel_link" placeholder="لینک کانال"><textarea id="signature" rows="3" placeholder="امضای انتهای خبر"></textarea><button onclick="saveSettings()">ذخیره تنظیمات</button></section></div>
+<section class="card"><h3>منابع</h3><div id="sources"></div></section><section class="card" style="margin-top:14px"><div class="row"><h3 style="flex:1">آخرین مطالب</h3><button onclick="runNow()">بررسی همین حالا</button></div><div id="posts"></div></section>
+<p class="muted">توکن‌ها باید فقط در Secrets سرویس ذخیره شوند. انتشار تا زمان تنظیم و آزمایش خاموش بماند.</p></main>
+<script>
+async function req(path,opts={}){const key=sessionStorage.getItem('khabar_key')||prompt('رمز مدیریت را وارد کنید');if(!key)throw Error('رمز وارد نشد');sessionStorage.setItem('khabar_key',key);const headers={...(opts.headers||{}),'content-type':'application/json','Authorization':'Bearer '+key};const response=await fetch(path,{...opts,headers});if(response.status===401){sessionStorage.removeItem('khabar_key');throw Error('رمز مدیریت اشتباه است یا تنظیم نشده است')}const data=await response.json();if(!response.ok)throw Error(data.error||'خطا');return data}
+async function load(){try{const [health,sources,posts,config]=await Promise.all([req('/api/health'),req('/api/sources'),req('/api/posts'),req('/api/settings')]);status.textContent='فعال';count.textContent=health.posts;publish.textContent=health.publishEnabled?'روشن':'خاموش';document.getElementById('sources').innerHTML=sources.map(s=>'<div class="item"><b>'+s.name+'</b><br><a href="'+s.url+'" target="_blank" rel="noopener">'+s.url+'</a><button onclick="removeSource('+s.id+')">حذف</button></div>').join('')||'منبعی ثبت نشده است';document.getElementById('posts').innerHTML=posts.map(p=>'<div class="item"><b>'+p.title+'</b><p>'+p.body.slice(0,220).replaceAll('<','&lt;')+'…</p><span class="tag">'+p.status+'</span></div>').join('')||'هنوز خبری دریافت نشده است';for(const k of ['channel_name','channel_link','signature'])document.getElementById(k).value=config[k]||''}catch(e){status.textContent='نیازمند تنظیم رمز یا پایگاه داده';console.error(e)}}
+async function addSource(){try{await req('/api/sources',{method:'POST',body:JSON.stringify({name:sourceName.value,url:sourceUrl.value})});sourceName.value='';sourceUrl.value='';load()}catch(e){alert(e.message)}}
+async function removeSource(id){if(confirm('منبع حذف شود؟')){await req('/api/sources/'+id,{method:'DELETE'});load()}}
+async function saveSettings(){const data={};for(const k of ['channel_name','channel_link','signature'])data[k]=document.getElementById(k).value;await req('/api/settings',{method:'POST',body:JSON.stringify(data)});alert('ذخیره شد')}
+async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
+load();
+</script></html>`;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try { return await getApi(request, env); }
+      catch (error) { return json({ error: error.message }, 500); }
+    }
+    return new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } });
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(poll(env));
+  }
+};
