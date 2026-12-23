@@ -1,0 +1,14 @@
+name = "khabar-agent"
+main = "src/worker.js"
+compatibility_date = "2026-12-24"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "khabar_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+PUBLISH_ENABLED = "false"
