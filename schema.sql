@@ -32,3 +32,25 @@ INSERT OR IGNORE INTO settings(key, value) VALUES
  ('signature', '📡 خبرهای مهم را از کانال ما دنبال کنید'),
  ('poll_minutes', '3'),
  ('daily_limit', '0');
+
+
+-- Per-messenger delivery ledger. Safe to run on an existing database.
+CREATE TABLE IF NOT EXISTS deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  platform TEXT NOT NULL CHECK(platform IN ('eitaa','bale','rubika')),
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  published_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(post_id, platform),
+  FOREIGN KEY(post_id) REFERENCES posts(id) ON DELETE CASCADE
+);
+
+INSERT OR IGNORE INTO settings(key,value) VALUES
+ ('publish_mode','manual'),
+ ('eitaa_enabled','0'),('bale_enabled','0'),('rubika_enabled','0'),
+ ('eitaa_chat_id',''),('bale_chat_id',''),('rubika_chat_id',''),
+ ('eitaa_signature',''),('bale_signature',''),('rubika_signature',''),
+ ('eitaa_channel_link',''),('bale_channel_link',''),('rubika_channel_link','');
