@@ -93,10 +93,10 @@ function platformText(post, config, platform) {
   const link = config[platform + "_channel_link"] || config.channel_link || "";
   let base = post.body;
   for (const suffix of [config.channel_link, config.signature].filter(Boolean)) {
-    const ending = "\\n\\n" + suffix;
+    const ending = "\n\n" + suffix;
     if (base.endsWith(ending)) base = base.slice(0, -ending.length);
   }
-  return [base, signature, link].filter(Boolean).join("\\n\\n");
+  return [base, signature, link].filter(Boolean).join("\n\n");
 }
 
 async function publishPost(env, post, config, platforms) {
@@ -105,6 +105,11 @@ async function publishPost(env, post, config, platforms) {
     const chatId = config[platform + "_chat_id"] || env[platform.toUpperCase() + "_CHAT_ID"] || "";
     const enabled = config[platform + "_enabled"] === "1";
     if (!enabled && !platforms.length) continue;
+    const previous = await env.DB.prepare("SELECT status FROM deliveries WHERE post_id=? AND platform=?").bind(post.id, platform).first();
+    if (previous?.status === "published") {
+      results.push({ platform, ok: true, skipped: true, reason: "قبلاً منتشر شده است" });
+      continue;
+    }
     const body = platformText(post, config, platform);
     try {
       await sendPlatform(platform, env, chatId, body);
@@ -268,7 +273,7 @@ async function load(){try{const [health,sources,posts,config]=await Promise.all(
 async function addSource(){try{await req('/api/sources',{method:'POST',body:JSON.stringify({name:sourceName.value,url:sourceUrl.value})});sourceName.value='';sourceUrl.value='';load()}catch(e){alert(e.message)}}
 async function removeSource(id){if(confirm('منبع حذف شود؟')){await req('/api/sources/'+id,{method:'DELETE'});load()}}
 async function saveSettings(){const data={};for(const k of ['channel_name','channel_link','signature','publish_mode','eitaa_chat_id','bale_chat_id','rubika_chat_id','eitaa_signature','bale_signature','rubika_signature','eitaa_channel_link','bale_channel_link','rubika_channel_link'])data[k]=document.getElementById(k).value;for(const k of ['eitaa_enabled','bale_enabled','rubika_enabled'])data[k]=document.getElementById(k).checked?'1':'0';data.poll_minutes=String(Math.max(3,Number(document.getElementById('poll_minutes').value)||3));data.daily_limit=String(Math.max(0,Number(document.getElementById('daily_limit').value)||0));await req('/api/settings',{method:'POST',body:JSON.stringify(data)});alert('تنظیمات ذخیره شد. توکن‌ها باید جداگانه در Secrets تنظیم شوند.')}
-async function publishTo(id){const platforms=['eitaa','bale','rubika'].filter(p=>document.getElementById(p+'_enabled').checked);if(!platforms.length){alert('ابتدا حداقل یک پیام‌رسان را در تنظیمات فعال کن.');return}try{const r=await req('/api/publish',{method:'POST',body:JSON.stringify({post_id:id,platforms})});alert(JSON.stringify(r.results));load()}catch(e){alert(e.message)}}
+async async function publishTo(id){const platforms=['eitaa','bale','rubika'].filter(p=>document.getElementById(p+'_enabled').checked);if(!platforms.length){alert('ابتدا حداقل یک پیام‌رسان را در تنظیمات فعال کن.');return}try{const r=await req('/api/publish',{method:'POST',body:JSON.stringify({post_id:id,platforms})});alert(JSON.stringify(r.results));load()}catch(e){alert(e.message)}}
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
 load();
 </script></html>`;
