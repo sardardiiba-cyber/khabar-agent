@@ -64,15 +64,58 @@ function preparePost(item, source, config) {
   return { title: item.title, body };
 }
 
-async function sendEitaa(env, text) {
-  const endpoint = "https://eitaayar.ir/api/" + env.EITAAYAR_TOKEN + "/sendMessage";
-  const form = new URLSearchParams({ chat_id: env.EITAA_CHAT_ID, text });
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: form
-  });
-  return response.json();
+async function sendPlatform(platform, env, chatId, text) {
+  let response, data;
+  if (platform === "eitaa") {
+    if (!env.EITAAYAR_TOKEN || !chatId) throw new Error("توکن یا مقصد ایتا تنظیم نشده است");
+    const endpoint = "https://eitaayar.ir/api/" + env.EITAAYAR_TOKEN + "/sendMessage";
+    response = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ chat_id: chatId, text }) });
+    data = await response.json();
+    if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال ایتا ناموفق بود");
+  } else if (platform === "bale") {
+    if (!env.BALE_BOT_TOKEN || !chatId) throw new Error("توکن یا مقصد بله تنظیم نشده است");
+    response = await fetch("https://tapi.bale.ai/bot" + env.BALE_BOT_TOKEN + "/sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
+    data = await response.json();
+    if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال بله ناموفق بود");
+  } else if (platform === "rubika") {
+    if (!env.RUBIKA_BOT_TOKEN || !chatId) throw new Error("توکن یا مقصد روبیکا تنظیم نشده است");
+    response = await fetch("https://botapi.rubika.ir/v3/" + env.RUBIKA_BOT_TOKEN + "/sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
+    data = await response.json();
+    if (!response.ok || data.status !== "OK") throw new Error(data.status_det || "ارسال روبیکا ناموفق بود");
+  } else {
+    throw new Error("پیام‌رسان ناشناخته است");
+  }
+  return data;
+}
+
+function platformText(post, config, platform) {
+  const signature = config[platform + "_signature"] || config.signature || "";
+  const link = config[platform + "_channel_link"] || config.channel_link || "";
+  return [post.body.replace(/\n\n🔎 منبع:[\s\S]*$/, ""), signature, link].filter(Boolean).join("\n\n");
+}
+
+async function publishPost(env, post, config, platforms) {
+  const results = [];
+  for (const platform of platforms) {
+    const chatId = config[platform + "_chat_id"] || env[platform.toUpperCase() + "_CHAT_ID"] || "";
+    const enabled = config[platform + "_enabled"] === "1";
+    if (!enabled && !platforms.length) continue;
+    const body = platformText(post, config, platform);
+    try {
+      await sendPlatform(platform, env, chatId, body);
+      await env.DB.prepare("INSERT INTO deliveries(post_id,platform,status,attempts,last_error,published_at) VALUES(?,?, 'published',1,NULL,CURRENT_TIMESTAMP) ON CONFLICT(post_id,platform) DO UPDATE SET status='published',attempts=deliveries.attempts+1,last_error=NULL,published_at=CURRENT_TIMESTAMP")
+        .bind(post.id, platform).run();
+      results.push({ platform, ok: true });
+    } catch (error) {
+      await env.DB.prepare("INSERT INTO deliveries(post_id,platform,status,attempts,last_error) VALUES(?,?,'failed',1,?) ON CONFLICT(post_id,platform) DO UPDATE SET status='failed',attempts=deliveries.attempts+1,last_error=excluded.last_error")
+        .bind(post.id, platform, String(error.message).slice(0,500)).run();
+      results.push({ platform, ok: false, error: error.message });
+    }
+  }
+  const success = results.filter(x => x.ok).length;
+  await env.DB.prepare("UPDATE posts SET status=? WHERE id=?")
+    .bind(success ? (success === results.length ? "published" : "partial") : "draft", post.id).run();
+  return results;
 }
 
 async function poll(env, force = false) {
@@ -116,14 +159,12 @@ async function poll(env, force = false) {
         discovered++;
         dailyCount++;
 
-        if (env.PUBLISH_ENABLED === "true" && env.EITAAYAR_TOKEN && env.EITAA_CHAT_ID) {
-          const sent = await sendEitaa(env, post.body);
-          if (sent && (sent.ok === true || sent.status === "success")) {
-            await env.DB.prepare("UPDATE posts SET status='published',published_at=CURRENT_TIMESTAMP WHERE id=?")
-              .bind(result.meta.last_row_id).run();
-            published++;
-          } else {
-            errors.push(source.name + ": پاسخ ارسال ناموفق بود");
+        if (env.PUBLISH_ENABLED === "true" && config.publish_mode === "auto") {
+          const targets = ["eitaa","bale","rubika"].filter(p => config[p + "_enabled"] === "1");
+          if (targets.length) {
+            const deliveries = await publishPost(env, { id: result.meta.last_row_id, body: post.body }, config, targets);
+            published += deliveries.filter(x => x.ok).length;
+            for (const item of deliveries.filter(x => !x.ok)) errors.push(source.name + " / " + item.platform + ": " + item.error);
           }
         }
       }
@@ -171,11 +212,27 @@ async function getApi(request, env) {
     return json(result.results || []);
   }
   if (url.pathname === "/api/run" && request.method === "POST") return json(await poll(env, true));
+  if (url.pathname === "/api/publish" && request.method === "POST") {
+    if (env.PUBLISH_ENABLED !== "true") return json({ error: "انتشار سراسری هنوز خاموش است." }, 403);
+    const data = await request.json();
+    const id = Number(data.post_id);
+    const allowed = ["eitaa","bale","rubika"];
+    const targets = Array.isArray(data.platforms) ? [...new Set(data.platforms.filter(x => allowed.includes(x)))] : [];
+    if (!id || !targets.length) return json({ error: "شناسه خبر و حداقل یک مقصد معتبر لازم است." }, 400);
+    const row = await env.DB.prepare("SELECT id,title,body FROM posts WHERE id=?").bind(id).first();
+    if (!row) return json({ error: "خبر پیدا نشد." }, 404);
+    const config = await settings(env.DB);
+    return json({ post_id: id, results: await publishPost(env, row, config, targets) });
+  }
+  if (url.pathname === "/api/deliveries" && request.method === "GET") {
+    const result = await env.DB.prepare("SELECT post_id,platform,status,attempts,last_error,published_at FROM deliveries ORDER BY id DESC LIMIT 200").all();
+    return json(result.results || []);
+  }
   if (url.pathname === "/api/settings" && request.method === "GET") return json(await settings(env.DB));
   if (url.pathname === "/api/settings" && request.method === "POST") {
     const data = await request.json();
     for (const [key, value] of Object.entries(data)) {
-      if (["channel_name", "channel_link", "signature", "poll_minutes", "daily_limit"].includes(key)) {
+      if (["channel_name", "channel_link", "signature", "poll_minutes", "daily_limit", "publish_mode", "eitaa_enabled", "bale_enabled", "rubika_enabled", "eitaa_chat_id", "bale_chat_id", "rubika_chat_id", "eitaa_signature", "bale_signature", "rubika_signature", "eitaa_channel_link", "bale_channel_link", "rubika_channel_link"].includes(key)) {
         await env.DB.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
           .bind(key, String(value)).run();
       }
