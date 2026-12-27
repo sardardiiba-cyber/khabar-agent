@@ -236,7 +236,7 @@ async function acceptInbound(request, env) {
     if (!String(data.text || "").trim()) return json({ error: "متن برای بازنویسی لازم است." }, 400);
     const rewritten = await aiText(env,
       "تو ویراستار حرفه‌ای فارسی برای یک کانال هستی. معنا، نام‌ها، اعداد و واقعیت‌ها را حفظ کن؛ چیزی جعل نکن. متن را روان و مستقل بازنویسی کن. ادعاهای نامطمئن را قطعی جلوه نده.",
-      "لحن: " + String(data.style || "رسمی، روان و جذاب") + "\\nمتن:\\n" + String(data.text).slice(0, 10000));
+      "لحن: " + String(data.style || "رسمی، روان و جذاب") + "\nمتن:\n" + String(data.text).slice(0, 10000));
     return json({ ok: true, text: rewritten });
   }
   if (url.pathname === "/api/ai/create" && request.method === "POST") {
@@ -245,7 +245,7 @@ async function acceptInbound(request, env) {
     if (!topic) return json({ error: "موضوع تولید محتوا را وارد کنید." }, 400);
     const generated = await aiText(env,
       "تو نویسنده و دبیر محتوای فارسی هستی. یک پست مفید، دقیق و خوش‌خوان تولید کن. اطلاعات و آمار ساختگی نساز؛ اگر موضوع نیازمند داده روز است، عدم قطعیت را روشن کن. خروجی فقط متن پست باشد.",
-      "موضوع: " + topic + "\\nمخاطب: " + String(data.audience || "عموم") + "\\nسبک: " + String(data.style || "رسمی و صمیمی") + "\\nطول: " + String(data.length || "متوسط"));
+      "موضوع: " + topic + "\nمخاطب: " + String(data.audience || "عموم") + "\nسبک: " + String(data.style || "رسمی و صمیمی") + "\nطول: " + String(data.length || "متوسط"));
     const stamp = Date.now() + "-" + crypto.randomUUID();
     const fingerprint = await digest("manual:" + stamp);
     const result = await env.DB.prepare("INSERT INTO posts(source_id,source_title,source_url,content_hash,title,body,status) VALUES(NULL,'تولید هوش مصنوعی',?,?,?,?, 'draft')")
@@ -319,6 +319,9 @@ const page = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><me
 <div><b>شناسه کانال مقصد</b><input id="eitaa_chat_id" placeholder="شناسه کانال ایتا"><input id="bale_chat_id" placeholder="شناسه کانال بله"><input id="rubika_chat_id" placeholder="شناسه کانال روبیکا"></div>
 <div><b>امضا و لینک اختصاصی هر پیام‌رسان (اختیاری)</b><input id="eitaa_signature" placeholder="امضای ایتا"><input id="eitaa_channel_link" placeholder="لینک کانال ایتا"><input id="bale_signature" placeholder="امضای بله"><input id="bale_channel_link" placeholder="لینک کانال بله"><input id="rubika_signature" placeholder="امضای روبیکا"><input id="rubika_channel_link" placeholder="لینک کانال روبیکا"></div>
 <button onclick="saveSettings()">ذخیره تنظیمات</button></section></div>
+<section class="card" style="margin-top:14px"><h3>هوش مصنوعی و پیام‌های ورودی</h3>
+<div class="grid"><div><b>تولید محتوا از دستور شما</b><input id="aiTopic" placeholder="مثلاً یک مطلب درباره اهمیت مطالعه"><input id="aiStyle" placeholder="سبک نگارش؛ مثلاً رسمی و صمیمی"><button onclick="generateContent()">تولید پیش‌نویس</button></div>
+<div><b>صندوق پیام ورودی</b><p class="muted">پیام‌هایی که از درگاه ورودی امن به سامانه برسند اینجا نمایش داده می‌شوند.</p><button onclick="loadInbox()">به‌روزرسانی صندوق</button><div id="inboxItems">در حال دریافت…</div></div></div></section>
 <section class="card"><h3>منابع</h3><div id="sources"></div></section><section class="card" style="margin-top:14px"><div class="row"><h3 style="flex:1">آخرین مطالب</h3><button onclick="runNow()">بررسی همین حالا</button></div><div id="posts"></div></section>
 <section class="card" style="margin-top:14px"><h3>گزارش ارسال پیام‌رسان‌ها</h3><div id="deliveries">در حال دریافت گزارش…</div></section>
 <p class="muted">توکن‌ها باید فقط در Secrets سرویس ذخیره شوند. انتشار تا زمان تنظیم و آزمایش خاموش بماند.</p></main>
@@ -329,7 +332,7 @@ async function load(){status.textContent='در حال بررسی…';try{const [
 async function addSource(){try{await req('/api/sources',{method:'POST',body:JSON.stringify({name:sourceName.value,url:sourceUrl.value})});sourceName.value='';sourceUrl.value='';load()}catch(e){alert(e.message)}}
 async function removeSource(id){if(confirm('منبع حذف شود؟')){await req('/api/sources/'+id,{method:'DELETE'});load()}}
 async function saveSettings(){const data={};for(const k of ['channel_name','channel_link','signature','publish_mode','eitaa_chat_id','bale_chat_id','rubika_chat_id','eitaa_signature','bale_signature','rubika_signature','eitaa_channel_link','bale_channel_link','rubika_channel_link'])data[k]=document.getElementById(k).value;for(const k of ['eitaa_enabled','bale_enabled','rubika_enabled'])data[k]=document.getElementById(k).checked?'1':'0';data.poll_minutes=String(Math.max(3,Number(document.getElementById('poll_minutes').value)||3));data.daily_limit=String(Math.max(0,Number(document.getElementById('daily_limit').value)||0));await req('/api/settings',{method:'POST',body:JSON.stringify(data)});alert('تنظیمات ذخیره شد. توکن‌ها باید جداگانه در Secrets تنظیم شوند.')}
-async function publishTo(id){const choice=prompt('مقصدهای ارسال را وارد کن:\\n1 = ایتا\\n2 = بله\\n3 = روبیکا\\nمثال: 1,2 برای ایتا و بله');if(choice===null||!choice.trim())return;const map={'1':'eitaa','2':'bale','3':'rubika','ایتا':'eitaa','بله':'bale','روبیکا':'rubika'};const platforms=[...new Set(choice.split(/[،,\\s]+/).map(x=>map[x.trim()]).filter(Boolean))];if(!platforms.length){alert('مقصد معتبر انتخاب نشد.');return}try{const r=await req('/api/publish',{method:'POST',body:JSON.stringify({post_id:id,platforms})});alert(r.results.map(x=>(mapName[x.platform]||x.platform)+': '+(x.ok?(x.skipped?'قبلاً ارسال شده':'موفق'):'ناموفق - '+x.error)).join('\\n'));load()}catch(e){alert(e.message)}}
+async function publishTo(id){const choice=prompt('مقصدهای ارسال را وارد کن:\n1 = ایتا\n2 = بله\n3 = روبیکا\nمثال: 1,2 برای ایتا و بله');if(choice===null||!choice.trim())return;const map={'1':'eitaa','2':'bale','3':'rubika','ایتا':'eitaa','بله':'bale','روبیکا':'rubika'};const platforms=[...new Set(choice.split(/[،,\\s]+/).map(x=>map[x.trim()]).filter(Boolean))];if(!platforms.length){alert('مقصد معتبر انتخاب نشد.');return}try{const r=await req('/api/publish',{method:'POST',body:JSON.stringify({post_id:id,platforms})});alert(r.results.map(x=>(mapName[x.platform]||x.platform)+': '+(x.ok?(x.skipped?'قبلاً ارسال شده':'موفق'):'ناموفق - '+x.error)).join('\n'));load()}catch(e){alert(e.message)}}
 const mapName={eitaa:'ایتا',bale:'بله',rubika:'روبیکا'};
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
 load();
