@@ -267,7 +267,7 @@ async function getApi(request, env) {
   }
 
   if (url.pathname === "/api/contacts" && request.method === "GET") {
-    const result = await env.DB.prepare("SELECT id,chat_id,display_name,opted_in,consent_note,consent_at,intro_sent_at,created_at FROM contacts ORDER BY id DESC LIMIT 200").all();
+    const result = await env.DB.prepare("SELECT c.id,c.chat_id,c.display_name,c.opted_in,c.consent_note,c.consent_at,c.intro_sent_at,c.created_at,COALESCE(q.status,'pending') AS intro_status FROM contacts c LEFT JOIN contact_intro_claims q ON q.contact_id=c.id ORDER BY c.id DESC LIMIT 200").all();
     return json(result.results || []);
   }
   if (url.pathname === "/api/contacts" && request.method === "POST") {
@@ -290,11 +290,12 @@ async function getApi(request, env) {
     if (env.PUBLISH_ENABLED !== "true") return json({ error: "ارسال معرفی تا زمان فعال‌سازی انتشار خاموش است." }, 403);
     const id = Number(url.pathname.split("/")[3]);
     if (!Number.isSafeInteger(id) || id < 1) return json({ error: "شناسه مخاطب نامعتبر است." }, 400);
-    const contact = await env.DB.prepare("SELECT * FROM contacts WHERE id=? AND opted_in=1").bind(id).first();
-    if (!contact) return json({ error: "مخاطب پیدا نشد یا رضایت فعال ندارد." }, 404);
-    if (contact.intro_sent_at) return json({ error: "معرفی قبلاً برای این مخاطب ارسال شده است." }, 409);
+    const contact = await env.DB.prepare("SELECT * FROM contacts WHERE id=? AND opted_in=1 AND intro_sent_at IS NULL").bind(id).first();
+    if (!contact) return json({ error: "مخاطب پیدا نشد، رضایت فعال ندارد یا معرفی قبلاً ارسال شده است." }, 404);
     const sentToday = await env.DB.prepare("SELECT COUNT(*) AS n FROM contacts WHERE intro_sent_at IS NOT NULL AND date(intro_sent_at)=date('now')").first();
     if (Number(sentToday?.n || 0) >= 20) return json({ error: "سقف ایمنی ارسال معرفی امروز (۲۰ مخاطب) تکمیل شده است." }, 429);
+    const claim = await env.DB.prepare("INSERT OR IGNORE INTO contact_intro_claims(contact_id,status) VALUES(?,'sending')").bind(id).run();
+    if (Number(claim.meta?.changes || 0) !== 1) return json({ error: "برای این مخاطب قبلاً درخواست ارسال ثبت شده یا ارسال در حال بررسی است؛ از ارسال تکراری جلوگیری شد." }, 409);
     const config = await settings(env.DB);
     const intro = [
       "سلام، با اجازه و رضایت شما این کانال را معرفی می‌کنیم:",
@@ -305,9 +306,11 @@ async function getApi(request, env) {
     try {
       await sendPlatform("eitaa", env, contact.chat_id, intro);
       await env.DB.prepare("UPDATE contacts SET intro_sent_at=CURRENT_TIMESTAMP WHERE id=? AND intro_sent_at IS NULL").bind(id).run();
+      await env.DB.prepare("UPDATE contact_intro_claims SET status='sent',updated_at=CURRENT_TIMESTAMP WHERE contact_id=?").bind(id).run();
       return json({ ok: true, sent: true });
     } catch (error) {
-      return json({ error: "ارسال انجام نشد: " + error.message }, 502);
+      await env.DB.prepare("UPDATE contact_intro_claims SET status='failed',updated_at=CURRENT_TIMESTAMP WHERE contact_id=? AND status='sending'").bind(id).run();
+      return json({ error: "ارسال تأیید نشد و برای جلوگیری از ارسال ناخواسته دوباره، این درخواست در وضعیت ناموفق قفل شد: " + error.message }, 502);
     }
   }
   if (url.pathname.startsWith("/api/contacts/") && request.method === "DELETE") {
@@ -424,7 +427,7 @@ async function publishTo(id){const choice=prompt('مقصدهای ارسال را
 const mapName={eitaa:'ایتا',bale:'بله',rubika:'روبیکا'};
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
 
-async function loadContacts(){try{const items=await req('/api/contacts');document.getElementById('contactItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.display_name||'مخاطب بدون نام')+'</b><br>'+esc(m.chat_id)+'<br><span class="tag">'+(m.opted_in?'رضایت ثبت شده':'بدون رضایت')+'</span>'+(m.intro_sent_at?'<p>معرفی ارسال شده: '+esc(m.intro_sent_at)+'</p>':'<button onclick="sendIntro('+Number(m.id)+')">ارسال معرفی کانال</button>')+'<button onclick="removeContact('+Number(m.id)+')">حذف مخاطب</button></div>').join('')||'مخاطبی ثبت نشده است'}catch(e){document.getElementById('contactItems').textContent=e.message}}
+async function loadContacts(){try{const items=await req('/api/contacts');document.getElementById('contactItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.display_name||'مخاطب بدون نام')+'</b><br>'+esc(m.chat_id)+'<br><span class="tag">'+(m.opted_in?'رضایت ثبت شده':'بدون رضایت')+'</span>'+(m.intro_sent_at?'<p>معرفی ارسال شده: '+esc(m.intro_sent_at)+'</p>':(m.intro_status==='pending'?'<button onclick="sendIntro('+Number(m.id)+')">ارسال معرفی کانال</button>':'<p>وضعیت ارسال: '+esc(m.intro_status==='sending'?'در حال ارسال':m.intro_status==='failed'?'ناموفق؛ برای جلوگیری از ارسال تکراری قفل شده':'ثبت شده')+'</p>'))+'<button onclick="removeContact('+Number(m.id)+')">حذف مخاطب</button></div>').join('')||'مخاطبی ثبت نشده است'}catch(e){document.getElementById('contactItems').textContent=e.message}}
 async function addContact(){const chat_id=document.getElementById('contactChatId').value.trim(),display_name=document.getElementById('contactName').value.trim(),consent_note=document.getElementById('contactConsent').value.trim(),opted_in=document.getElementById('contactOptIn').checked;if(!opted_in){alert('بدون رضایت صریح مخاطب امکان ثبت وجود ندارد.');return}try{await req('/api/contacts',{method:'POST',body:JSON.stringify({chat_id,display_name,consent_note,opted_in})});document.getElementById('contactChatId').value='';document.getElementById('contactName').value='';document.getElementById('contactConsent').value='';document.getElementById('contactOptIn').checked=false;loadContacts()}catch(e){alert(e.message)}}
 async function sendIntro(id){if(!confirm('فقط یک پیام معرفی برای این مخاطب ارسال شود؟'))return;try{await req('/api/contacts/'+id+'/intro',{method:'POST',body:'{}'});alert('پیام معرفی ارسال شد.');loadContacts()}catch(e){alert(e.message)}}
 async function removeContact(id){if(confirm('این مخاطب از فهرست حذف شود؟')){try{await req('/api/contacts/'+id,{method:'DELETE'});loadContacts()}catch(e){alert(e.message)}}}
