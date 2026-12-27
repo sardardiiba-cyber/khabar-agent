@@ -31,5 +31,11 @@ jobs:
           db.executescript(claim_migration)
           db.executescript(claim_migration)
           assert "contact_intro_claims" in {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-          print("D1 schema and migrations are valid and idempotent.")
+          db.execute("INSERT INTO contacts(chat_id,consent_note,opted_in) VALUES('test-chat','explicit test consent',1)")
+          contact_id = db.execute("SELECT id FROM contacts WHERE chat_id='test-chat'").fetchone()[0]
+          first = db.execute("INSERT OR IGNORE INTO contact_intro_claims(contact_id,status) VALUES(?,'sending')", (contact_id,))
+          second = db.execute("INSERT OR IGNORE INTO contact_intro_claims(contact_id,status) VALUES(?,'sending')", (contact_id,))
+          assert first.rowcount == 1, "First claim must succeed"
+          assert second.rowcount == 0, "A second claim must be rejected"
+          print("D1 schema, migrations, and duplicate-claim protection are valid.")
           PY
