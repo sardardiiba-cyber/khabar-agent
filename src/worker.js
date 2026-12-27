@@ -339,7 +339,7 @@ async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert(
 async function loadInbox(){try{const items=await req('/api/inbox');document.getElementById('inboxItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.sender_name||m.sender_id||'فرستنده نامشخص')+'</b><p>'+esc(m.message_text)+'</p><span class="tag">'+esc(m.source_name)+'</span></div>').join('')||'پیامی دریافت نشده است'}catch(e){document.getElementById('inboxItems').textContent=e.message}}
 async function generateContent(){const topic=document.getElementById('aiTopic').value.trim();if(!topic){alert('موضوع را وارد کنید');return}try{const r=await req('/api/ai/create',{method:'POST',body:JSON.stringify({topic,style:document.getElementById('aiStyle').value})});alert('پیش‌نویس شماره '+r.post_id+' ساخته شد؛ برای انتشار، آن را در فهرست مطالب بررسی کنید.');document.getElementById('aiTopic').value='';load()}catch(e){alert(e.message)}}
 \nload();
-</script></html>`;
+loadInbox();\n</script></html>`;
 
 export default {
   async fetch(request, env) {
