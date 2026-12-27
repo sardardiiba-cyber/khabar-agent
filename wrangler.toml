@@ -9,6 +9,7 @@ crons = ["*/3 * * * *"]
 binding = "DB"
 database_name = "khabar_db"
 database_id = "c6de9575-badb-4bb3-a66e-a00db3d7d666"
+migrations_dir = "migrations"
 
 [vars]
 PUBLISH_ENABLED = "false"
