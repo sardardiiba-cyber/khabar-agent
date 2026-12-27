@@ -260,7 +260,9 @@ async function getApi(request, env) {
     return json({ ok: true, service: "khabar-agent", posts: row?.n || 0, publishEnabled: env.PUBLISH_ENABLED === "true" });
   }
 
-  if (url.pathname === "/hooks/eitaa" && request.method === "POST") return acceptInbound(request, env);\n\n  if (!env.ADMIN_PASSWORD || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_PASSWORD) {
+  if (url.pathname === "/hooks/eitaa" && request.method === "POST") return acceptInbound(request, env);
+
+  if (!env.ADMIN_PASSWORD || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_PASSWORD) {
     return json({ error: "رمز مدیریت نامعتبر است یا تنظیم نشده است." }, 401);
   }
 
