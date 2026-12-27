@@ -335,7 +335,10 @@ async function saveSettings(){const data={};for(const k of ['channel_name','chan
 async function publishTo(id){const choice=prompt('مقصدهای ارسال را وارد کن:\n1 = ایتا\n2 = بله\n3 = روبیکا\nمثال: 1,2 برای ایتا و بله');if(choice===null||!choice.trim())return;const map={'1':'eitaa','2':'bale','3':'rubika','ایتا':'eitaa','بله':'bale','روبیکا':'rubika'};const platforms=[...new Set(choice.split(/[،,\\s]+/).map(x=>map[x.trim()]).filter(Boolean))];if(!platforms.length){alert('مقصد معتبر انتخاب نشد.');return}try{const r=await req('/api/publish',{method:'POST',body:JSON.stringify({post_id:id,platforms})});alert(r.results.map(x=>(mapName[x.platform]||x.platform)+': '+(x.ok?(x.skipped?'قبلاً ارسال شده':'موفق'):'ناموفق - '+x.error)).join('\n'));load()}catch(e){alert(e.message)}}
 const mapName={eitaa:'ایتا',bale:'بله',rubika:'روبیکا'};
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
-load();
+
+async function loadInbox(){try{const items=await req('/api/inbox');document.getElementById('inboxItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.sender_name||m.sender_id||'فرستنده نامشخص')+'</b><p>'+esc(m.message_text)+'</p><span class="tag">'+esc(m.source_name)+'</span></div>').join('')||'پیامی دریافت نشده است'}catch(e){document.getElementById('inboxItems').textContent=e.message}}
+async function generateContent(){const topic=document.getElementById('aiTopic').value.trim();if(!topic){alert('موضوع را وارد کنید');return}try{const r=await req('/api/ai/create',{method:'POST',body:JSON.stringify({topic,style:document.getElementById('aiStyle').value})});alert('پیش‌نویس شماره '+r.post_id+' ساخته شد؛ برای انتشار، آن را در فهرست مطالب بررسی کنید.');document.getElementById('aiTopic').value='';load()}catch(e){alert(e.message)}}
+\nload();
 </script></html>`;
 
 export default {
