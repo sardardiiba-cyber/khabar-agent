@@ -68,3 +68,16 @@ CREATE TABLE IF NOT EXISTS inbox_messages (
   status TEXT NOT NULL DEFAULT 'received',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+
+-- Contacts who explicitly agreed to receive a channel introduction.
+CREATE TABLE IF NOT EXISTS contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL DEFAULT '',
+  opted_in INTEGER NOT NULL DEFAULT 0 CHECK(opted_in IN (0,1)),
+  consent_note TEXT NOT NULL,
+  consent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  intro_sent_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
