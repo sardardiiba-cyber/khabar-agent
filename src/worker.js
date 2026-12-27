@@ -250,7 +250,8 @@ async function acceptInbound(request, env) {
   }
   return json({ ok: true, accepted: true, draft_id: draftId });
 }
-\nasync function getApi(request, env) {
+
+async function getApi(request, env) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
