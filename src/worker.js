@@ -301,7 +301,7 @@ async function getApi(request, env) {
       config.channel_name || "کانال ما",
       config.channel_link || "",
       config.signature || ""
-    ].filter(Boolean).join("\\n\\n");
+    ].filter(Boolean).join("\n\n");
     try {
       await sendPlatform("eitaa", env, contact.chat_id, intro);
       await env.DB.prepare("UPDATE contacts SET intro_sent_at=CURRENT_TIMESTAMP WHERE id=? AND intro_sent_at IS NULL").bind(id).run();
