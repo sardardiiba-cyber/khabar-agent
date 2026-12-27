@@ -197,13 +197,23 @@ async function poll(env, force = false) {
 
 
 async function aiText(env, systemPrompt, userPrompt) {
-  if (!env.AI_API_KEY) throw new Error("کلید هوش مصنوعی تنظیم نشده است.");
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ];
+  if (env.AI) {
+    const model = env.AI_MODEL || "@cf/meta/llama-3.1-8b-instruct-fp8-fast";
+    const result = await env.AI.run(model, { messages, max_tokens: 1200 });
+    const text = result?.response || result?.result?.response || result?.choices?.[0]?.message?.content;
+    if (text) return String(text).trim();
+    throw new Error("پاسخ معتبری از Workers AI دریافت نشد.");
+  }
+  if (!env.AI_API_KEY) throw new Error("اتصال هوش مصنوعی فعال نیست؛ AI binding یا AI_API_KEY را تنظیم کنید.");
   const base = (env.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   const response = await fetch(base + "/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json", "authorization": "Bearer " + env.AI_API_KEY },
-    body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", temperature: 0.65,
-      messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }] })
+    body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", temperature: 0.65, messages })
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error?.message || "خطا در ارتباط با سرویس هوش مصنوعی");
