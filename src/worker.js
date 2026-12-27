@@ -185,7 +185,36 @@ async function poll(env, force = false) {
   return { discovered, duplicates, published, errors };
 }
 
-async function getApi(request, env) {
+
+async function aiText(env, systemPrompt, userPrompt) {
+  if (!env.AI_API_KEY) throw new Error("کلید هوش مصنوعی تنظیم نشده است.");
+  const base = (env.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
+  const response = await fetch(base + "/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", "authorization": "Bearer " + env.AI_API_KEY },
+    body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", temperature: 0.65,
+      messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }] })
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error?.message || "خطا در ارتباط با سرویس هوش مصنوعی");
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) throw new Error("پاسخ متنی معتبری از هوش مصنوعی دریافت نشد.");
+  return String(content).trim();
+}
+
+async function acceptInbound(request, env) {
+  if (!env.EITAA_INBOUND_SECRET || request.headers.get("x-inbound-secret") !== env.EITAA_INBOUND_SECRET)
+    return json({ error: "دسترسی درگاه ورودی مجاز نیست." }, 401);
+  const data = await request.json();
+  const text = String(data.text || "").trim();
+  const externalId = String(data.message_id || data.update_id || "").trim();
+  if (!text || !externalId) return json({ error: "message_id و text الزامی هستند." }, 400);
+  await env.DB.prepare("INSERT OR IGNORE INTO inbox_messages(external_id,chat_id,sender_id,sender_name,message_text,source_name) VALUES(?,?,?,?,?,?)")
+    .bind(externalId, String(data.chat_id || ""), String(data.sender_id || ""),
+      String(data.sender_name || ""), text.slice(0, 12000), String(data.source_name || "eitaa-bridge").slice(0, 80)).run();
+  return json({ ok: true, accepted: true });
+}
+\nasync function getApi(request, env) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { headers: cors });
 
@@ -194,8 +223,34 @@ async function getApi(request, env) {
     return json({ ok: true, service: "khabar-agent", posts: row?.n || 0, publishEnabled: env.PUBLISH_ENABLED === "true" });
   }
 
-  if (!env.ADMIN_PASSWORD || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_PASSWORD) {
+  if (url.pathname === "/hooks/eitaa" && request.method === "POST") return acceptInbound(request, env);\n\n  if (!env.ADMIN_PASSWORD || request.headers.get("Authorization") !== "Bearer " + env.ADMIN_PASSWORD) {
     return json({ error: "رمز مدیریت نامعتبر است یا تنظیم نشده است." }, 401);
+  }
+
+  if (url.pathname === "/api/inbox" && request.method === "GET") {
+    const result = await env.DB.prepare("SELECT id,external_id,chat_id,sender_id,sender_name,message_text,source_name,status,created_at FROM inbox_messages ORDER BY id DESC LIMIT 100").all();
+    return json(result.results || []);
+  }
+  if (url.pathname === "/api/ai/rewrite" && request.method === "POST") {
+    const data = await request.json();
+    if (!String(data.text || "").trim()) return json({ error: "متن برای بازنویسی لازم است." }, 400);
+    const rewritten = await aiText(env,
+      "تو ویراستار حرفه‌ای فارسی برای یک کانال هستی. معنا، نام‌ها، اعداد و واقعیت‌ها را حفظ کن؛ چیزی جعل نکن. متن را روان و مستقل بازنویسی کن. ادعاهای نامطمئن را قطعی جلوه نده.",
+      "لحن: " + String(data.style || "رسمی، روان و جذاب") + "\\nمتن:\\n" + String(data.text).slice(0, 10000));
+    return json({ ok: true, text: rewritten });
+  }
+  if (url.pathname === "/api/ai/create" && request.method === "POST") {
+    const data = await request.json();
+    const topic = String(data.topic || "").trim();
+    if (!topic) return json({ error: "موضوع تولید محتوا را وارد کنید." }, 400);
+    const generated = await aiText(env,
+      "تو نویسنده و دبیر محتوای فارسی هستی. یک پست مفید، دقیق و خوش‌خوان تولید کن. اطلاعات و آمار ساختگی نساز؛ اگر موضوع نیازمند داده روز است، عدم قطعیت را روشن کن. خروجی فقط متن پست باشد.",
+      "موضوع: " + topic + "\\nمخاطب: " + String(data.audience || "عموم") + "\\nسبک: " + String(data.style || "رسمی و صمیمی") + "\\nطول: " + String(data.length || "متوسط"));
+    const stamp = Date.now() + "-" + crypto.randomUUID();
+    const fingerprint = await digest("manual:" + stamp);
+    const result = await env.DB.prepare("INSERT INTO posts(source_id,source_title,source_url,content_hash,title,body,status) VALUES(NULL,'تولید هوش مصنوعی',?,?,?,?, 'draft')")
+      .bind("manual://" + stamp, fingerprint, topic.slice(0,180), generated).run();
+    return json({ ok: true, post_id: result.meta.last_row_id, title: topic, body: generated, status: "draft" });
   }
 
   if (url.pathname === "/api/sources" && request.method === "GET") {
