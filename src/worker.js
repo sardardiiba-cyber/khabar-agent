@@ -266,6 +266,55 @@ async function getApi(request, env) {
     return json({ error: "رمز مدیریت نامعتبر است یا تنظیم نشده است." }, 401);
   }
 
+  if (url.pathname === "/api/contacts" && request.method === "GET") {
+    const result = await env.DB.prepare("SELECT id,chat_id,display_name,opted_in,consent_note,consent_at,intro_sent_at,created_at FROM contacts ORDER BY id DESC LIMIT 200").all();
+    return json(result.results || []);
+  }
+  if (url.pathname === "/api/contacts" && request.method === "POST") {
+    const data = await request.json();
+    const chatId = String(data.chat_id || "").trim();
+    const name = String(data.display_name || "").trim().slice(0,120);
+    const consentNote = String(data.consent_note || "").trim().slice(0,500);
+    if (!chatId || data.opted_in !== true || !consentNote) {
+      return json({ error: "شناسه مخاطب، تأیید رضایت صریح و توضیح/مدرک رضایت الزامی است." }, 400);
+    }
+    try {
+      await env.DB.prepare("INSERT INTO contacts(chat_id,display_name,opted_in,consent_note) VALUES(?,?,1,?)")
+        .bind(chatId.slice(0,160), name, consentNote).run();
+      return json({ ok: true }, 201);
+    } catch {
+      return json({ error: "این شناسه قبلاً ثبت شده است." }, 409);
+    }
+  }
+  if (url.pathname.startsWith("/api/contacts/") && url.pathname.endsWith("/intro") && request.method === "POST") {
+    if (env.PUBLISH_ENABLED !== "true") return json({ error: "ارسال معرفی تا زمان فعال‌سازی انتشار خاموش است." }, 403);
+    const id = Number(url.pathname.split("/")[3]);
+    if (!Number.isSafeInteger(id) || id < 1) return json({ error: "شناسه مخاطب نامعتبر است." }, 400);
+    const contact = await env.DB.prepare("SELECT * FROM contacts WHERE id=? AND opted_in=1").bind(id).first();
+    if (!contact) return json({ error: "مخاطب پیدا نشد یا رضایت فعال ندارد." }, 404);
+    if (contact.intro_sent_at) return json({ error: "معرفی قبلاً برای این مخاطب ارسال شده است." }, 409);
+    const sentToday = await env.DB.prepare("SELECT COUNT(*) AS n FROM contacts WHERE intro_sent_at IS NOT NULL AND date(intro_sent_at)=date('now')").first();
+    if (Number(sentToday?.n || 0) >= 20) return json({ error: "سقف ایمنی ارسال معرفی امروز (۲۰ مخاطب) تکمیل شده است." }, 429);
+    const config = await settings(env.DB);
+    const intro = [
+      "سلام، با اجازه و رضایت شما این کانال را معرفی می‌کنیم:",
+      config.channel_name || "کانال ما",
+      config.channel_link || "",
+      config.signature || ""
+    ].filter(Boolean).join("\\n\\n");
+    try {
+      await sendPlatform("eitaa", env, contact.chat_id, intro);
+      await env.DB.prepare("UPDATE contacts SET intro_sent_at=CURRENT_TIMESTAMP WHERE id=? AND intro_sent_at IS NULL").bind(id).run();
+      return json({ ok: true, sent: true });
+    } catch (error) {
+      return json({ error: "ارسال انجام نشد: " + error.message }, 502);
+    }
+  }
+  if (url.pathname.startsWith("/api/contacts/") && request.method === "DELETE") {
+    const id = Number(url.pathname.split("/").pop());
+    await env.DB.prepare("DELETE FROM contacts WHERE id=?").bind(id).run();
+    return json({ ok: true });
+  }
   if (url.pathname === "/api/inbox" && request.method === "GET") {
     const result = await env.DB.prepare("SELECT id,external_id,chat_id,sender_id,sender_name,message_text,source_name,status,created_at FROM inbox_messages ORDER BY id DESC LIMIT 100").all();
     return json(result.results || []);
@@ -361,7 +410,7 @@ const page = `<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><me
 <section class="card" style="margin-top:14px"><h3>هوش مصنوعی و پیام‌های ورودی</h3>
 <div class="grid"><div><b>تولید محتوا از دستور شما</b><input id="aiTopic" placeholder="مثلاً یک مطلب درباره اهمیت مطالعه"><input id="aiStyle" placeholder="سبک نگارش؛ مثلاً رسمی و صمیمی"><button onclick="generateContent()">تولید پیش‌نویس</button></div>
 <div><b>صندوق پیام ورودی</b><p class="muted">پیام‌هایی که از درگاه ورودی امن به سامانه برسند اینجا نمایش داده می‌شوند.</p><button onclick="loadInbox()">به‌روزرسانی صندوق</button><div id="inboxItems">در حال دریافت…</div></div></div></section>
-<section class="card"><h3>منابع</h3><div id="sources"></div></section><section class="card" style="margin-top:14px"><div class="row"><h3 style="flex:1">آخرین مطالب</h3><button onclick="runNow()">بررسی همین حالا</button></div><div id="posts"></div></section>
+<section class="card" style="margin-top:14px"><h3>مخاطبان مجاز برای معرفی کانال</h3><p class="muted">فقط افرادی را اضافه کنید که صریحاً با دریافت پیام معرفی موافقت کرده‌اند. ارسال به‌صورت دستی، تک‌به‌تک و با سقف روزانه انجام می‌شود.</p><div class="grid"><div><input id="contactChatId" placeholder="شناسه گفت‌وگو / chat_id"><input id="contactName" placeholder="نام مخاطب (اختیاری)"><textarea id="contactConsent" rows="2" placeholder="توضیح رضایت؛ مثلاً درخواست خود مخاطب در تاریخ ..."></textarea><label><input id="contactOptIn" type="checkbox"> رضایت صریح مخاطب تأیید شده است</label><button onclick="addContact()">ثبت مخاطب مجاز</button></div><div id="contactItems">برای مشاهده فهرست، به‌روزرسانی را بزنید.</div></div><button onclick="loadContacts()">به‌روزرسانی فهرست مخاطبان</button></section><section class="card"><h3>منابع</h3><div id="sources"></div></section><section class="card" style="margin-top:14px"><div class="row"><h3 style="flex:1">آخرین مطالب</h3><button onclick="runNow()">بررسی همین حالا</button></div><div id="posts"></div></section>
 <section class="card" style="margin-top:14px"><h3>گزارش ارسال پیام‌رسان‌ها</h3><div id="deliveries">در حال دریافت گزارش…</div></section>
 <p class="muted">توکن‌ها باید فقط در Secrets سرویس ذخیره شوند. انتشار تا زمان تنظیم و آزمایش خاموش بماند.</p></main>
 <script>
@@ -375,6 +424,10 @@ async function publishTo(id){const choice=prompt('مقصدهای ارسال را
 const mapName={eitaa:'ایتا',bale:'بله',rubika:'روبیکا'};
 async function runNow(){try{const r=await req('/api/run',{method:'POST'});alert('جدید: '+r.discovered+' | تکراری: '+r.duplicates+' | منتشر: '+r.published);load()}catch(e){alert(e.message)}}
 
+async function loadContacts(){try{const items=await req('/api/contacts');document.getElementById('contactItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.display_name||'مخاطب بدون نام')+'</b><br>'+esc(m.chat_id)+'<br><span class="tag">'+(m.opted_in?'رضایت ثبت شده':'بدون رضایت')+'</span>'+(m.intro_sent_at?'<p>معرفی ارسال شده: '+esc(m.intro_sent_at)+'</p>':'<button onclick="sendIntro('+Number(m.id)+')">ارسال معرفی کانال</button>')+'<button onclick="removeContact('+Number(m.id)+')">حذف مخاطب</button></div>').join('')||'مخاطبی ثبت نشده است'}catch(e){document.getElementById('contactItems').textContent=e.message}}
+async function addContact(){const chat_id=document.getElementById('contactChatId').value.trim(),display_name=document.getElementById('contactName').value.trim(),consent_note=document.getElementById('contactConsent').value.trim(),opted_in=document.getElementById('contactOptIn').checked;if(!opted_in){alert('بدون رضایت صریح مخاطب امکان ثبت وجود ندارد.');return}try{await req('/api/contacts',{method:'POST',body:JSON.stringify({chat_id,display_name,consent_note,opted_in})});document.getElementById('contactChatId').value='';document.getElementById('contactName').value='';document.getElementById('contactConsent').value='';document.getElementById('contactOptIn').checked=false;loadContacts()}catch(e){alert(e.message)}}
+async function sendIntro(id){if(!confirm('فقط یک پیام معرفی برای این مخاطب ارسال شود؟'))return;try{await req('/api/contacts/'+id+'/intro',{method:'POST',body:'{}'});alert('پیام معرفی ارسال شد.');loadContacts()}catch(e){alert(e.message)}}
+async function removeContact(id){if(confirm('این مخاطب از فهرست حذف شود؟')){try{await req('/api/contacts/'+id,{method:'DELETE'});loadContacts()}catch(e){alert(e.message)}}}
 async function loadInbox(){try{const items=await req('/api/inbox');document.getElementById('inboxItems').innerHTML=items.map(m=>'<div class="item"><b>'+esc(m.sender_name||m.sender_id||'فرستنده نامشخص')+'</b><p>'+esc(m.message_text)+'</p><span class="tag">'+esc(m.source_name)+'</span></div>').join('')||'پیامی دریافت نشده است'}catch(e){document.getElementById('inboxItems').textContent=e.message}}
 async function generateContent(){const topic=document.getElementById('aiTopic').value.trim();if(!topic){alert('موضوع را وارد کنید');return}try{const r=await req('/api/ai/create',{method:'POST',body:JSON.stringify({topic,style:document.getElementById('aiStyle').value})});alert('پیش‌نویس شماره '+r.post_id+' ساخته شد؛ برای انتشار، آن را در فهرست مطالب بررسی کنید.');document.getElementById('aiTopic').value='';load()}catch(e){alert(e.message)}}
 \nload();
