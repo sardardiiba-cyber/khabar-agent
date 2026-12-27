@@ -54,3 +54,17 @@ INSERT OR IGNORE INTO settings(key,value) VALUES
  ('eitaa_chat_id',''),('bale_chat_id',''),('rubika_chat_id',''),
  ('eitaa_signature',''),('bale_signature',''),('rubika_signature',''),
  ('eitaa_channel_link',''),('bale_channel_link',''),('rubika_channel_link','');
+
+
+-- Inbox bridge: accepts normalized inbound events from a trusted, authorized connector.
+CREATE TABLE IF NOT EXISTS inbox_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  external_id TEXT NOT NULL UNIQUE,
+  chat_id TEXT,
+  sender_id TEXT,
+  sender_name TEXT,
+  message_text TEXT NOT NULL,
+  source_name TEXT NOT NULL DEFAULT 'eitaa-bridge',
+  status TEXT NOT NULL DEFAULT 'received',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
