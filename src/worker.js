@@ -81,9 +81,36 @@ async function sendPlatform(platform, env, chatId, text, media = []) {
     if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال ایتا ناموفق بود");
   } else if (platform === "bale") {
     if (!env.BALE_BOT_TOKEN || !chatId) throw new Error("توکن یا مقصد بله تنظیم نشده است");
-    response = await fetch("https://tapi.bale.ai/bot" + env.BALE_BOT_TOKEN + "/sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
-    data = await response.json();
-    if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال بله ناموفق بود");
+    const base = "https://tapi.bale.ai/bot" + env.BALE_BOT_TOKEN + "/";
+    const assets = Array.isArray(media) ? media.filter(x => x && x.url && ["photo", "video"].includes(x.type)).slice(0, 8) : [];
+    if (assets.length) {
+      let first = true;
+      for (const asset of assets) {
+        const method = asset.type === "video" ? "sendVideo" : "sendPhoto";
+        const field = asset.type === "video" ? "video" : "photo";
+        const source = await fetch(asset.url, { redirect: "follow" });
+        if (!source.ok) throw new Error("دریافت رسانه منبع ناموفق بود: HTTP " + source.status);
+        const blob = await source.blob();
+        if (blob.size > 20000000) throw new Error("حجم رسانه بیش از سقف ۲۰ مگابایت نسخه فعلی است.");
+        const form = new FormData();
+        form.set("chat_id", chatId);
+        form.set(field, blob, asset.type === "video" ? "news-video.mp4" : "news-image.jpg");
+        if (first) form.set("caption", text.slice(0, 900));
+        response = await fetch(base + method, { method: "POST", body: form });
+        data = await response.json();
+        if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال رسانه به بله ناموفق بود");
+        first = false;
+      }
+      if (text.length > 900) {
+        response = await fetch(base + "sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text: text.slice(900) }) });
+        data = await response.json();
+        if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال ادامه متن به بله ناموفق بود");
+      }
+    } else {
+      response = await fetch(base + "sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
+      data = await response.json();
+      if (!response.ok || data.ok !== true) throw new Error(data.description || "ارسال بله ناموفق بود");
+    }
   } else if (platform === "rubika") {
     if (!env.RUBIKA_BOT_TOKEN || !chatId) throw new Error("توکن یا مقصد روبیکا تنظیم نشده است");
     response = await fetch("https://botapi.rubika.ir/v3/" + env.RUBIKA_BOT_TOKEN + "/sendMessage", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text }) });
