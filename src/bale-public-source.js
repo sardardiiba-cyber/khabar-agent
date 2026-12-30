@@ -62,7 +62,8 @@ function extract(html, base, pageMeta = {}) {
   const description = strip(meta.description || paragraphs.join("\n\n") || "");
   const canonical = html.match(/<link\b[^>]*rel=["']canonical["'][^>]*>/i);
   const canonicalUrl = canonical ? attrs(canonical[0]).href : null;
-  const link = https(canonicalUrl || meta.url, base) || base;
+  const firstAnchor = html.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/i);
+  const link = https(canonicalUrl || meta.url || firstAnchor?.[1], base) || base;
   return { title: title || "خبر جدید", link, description, media: collectMedia(html, base, meta) };
 }
 export function normalizeBalePublicUrl(value) {
