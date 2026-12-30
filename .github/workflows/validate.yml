@@ -11,7 +11,10 @@ jobs:
         with:
           node-version: 22
       - name: Check Worker JavaScript syntax
-        run: node --check src/worker.js
+        run: |
+          node --check src/worker.js
+          node --check src/bale-public-source.js
+          npm test
 
       - name: Validate D1 schema and migrations
         run: |
@@ -30,6 +33,9 @@ jobs:
           claim_migration = Path("migrations/0002_contact_intro_claims.sql").read_text(encoding="utf-8")
           db.executescript(claim_migration)
           db.executescript(claim_migration)
+          db.executescript(Path("migrations/0003_bale_public_media_hybrid.sql").read_text(encoding="utf-8"))
+          columns = {row[1] for row in db.execute("PRAGMA table_info(posts)")}
+          assert {"media_json", "priority"} <= columns, "Bale media/priority columns missing"
           assert "contact_intro_claims" in {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
           db.execute("INSERT INTO contacts(chat_id,consent_note,opted_in) VALUES('test-chat','explicit test consent',1)")
           contact_id = db.execute("SELECT id FROM contacts WHERE chat_id='test-chat'").fetchone()[0]
