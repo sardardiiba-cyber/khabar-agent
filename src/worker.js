@@ -223,7 +223,7 @@ async function poll(env, force = false) {
         if (env.PUBLISH_ENABLED === "true" && (config.publish_mode === "auto" || (config.publish_mode === "hybrid" && post.priority !== "important"))) {
           const targets = ["eitaa","bale","rubika"].filter(p => config[p + "_enabled"] === "1");
           if (targets.length) {
-            const deliveries = await publishPost(env, { id: result.meta.last_row_id, body: post.body }, config, targets);
+            const deliveries = await publishPost(env, { id: result.meta.last_row_id, body: post.body, media_json: JSON.stringify(post.media || []) }, config, targets);
             published += deliveries.filter(x => x.ok).length;
             for (const item of deliveries.filter(x => !x.ok)) errors.push(source.name + " / " + item.platform + ": " + item.error);
           }
