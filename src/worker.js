@@ -1,3 +1,5 @@
+import { fetchBalePublicSource } from "./bale-public-source.js";
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
@@ -51,6 +53,11 @@ async function settings(db) {
   return Object.fromEntries((result.results || []).map(x => [x.key, x.value]));
 }
 
+function isImportant(item) {
+  const text = ((item.title || "") + " " + (item.description || "")).toLowerCase();
+  return /فوری|هشدار|تعطیلی|زلزله|سیل|انفجار|درگذشت|حمله|جنگ|بحران|قطعی سراسری|وضعیت اضطراری/.test(text);
+}
+
 function preparePost(item, source, config) {
   const description = (item.description || "").slice(0, 1100);
   const body = [
@@ -61,10 +68,10 @@ function preparePost(item, source, config) {
     config.signature || "",
     config.channel_link || ""
   ].filter(Boolean).join("\n\n");
-  return { title: item.title, body };
+  return { title: item.title, body, media: Array.isArray(item.media) ? item.media : [], priority: isImportant(item) ? "important" : "normal" };
 }
 
-async function sendPlatform(platform, env, chatId, text) {
+async function sendPlatform(platform, env, chatId, text, media = []) {
   let response, data;
   if (platform === "eitaa") {
     if (!env.EITAAYAR_TOKEN || !chatId) throw new Error("توکن یا مقصد ایتا تنظیم نشده است");
