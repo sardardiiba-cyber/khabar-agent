@@ -391,10 +391,17 @@ async function getApi(request, env) {
   }
   if (url.pathname === "/api/sources" && request.method === "POST") {
     const data = await request.json();
-    if (!data.name || !data.url || !/^https?:\/\//i.test(data.url)) return json({ error: "نام و نشانی RSS معتبر لازم است." }, 400);
+    const kind = data.kind === "bale_public" ? "bale_public" : "rss";
+    if (!data.name || !data.url || !/^https?:\/\//i.test(data.url)) return json({ error: "نام و نشانی معتبر HTTPS لازم است." }, 400);
+    if (kind === "bale_public") {
+      try {
+        const parsed = new URL(data.url);
+        if (parsed.protocol !== "https:" || !["ble.ir", "www.ble.ir"].includes(parsed.hostname.toLowerCase())) throw new Error();
+      } catch { return json({ error: "منبع کانال بله باید پیوند عمومی HTTPS از ble.ir باشد." }, 400); }
+    }
     try {
-      await env.DB.prepare("INSERT INTO sources(name,url,kind,enabled) VALUES(?,?,'rss',1)")
-        .bind(data.name.trim(), data.url.trim()).run();
+      await env.DB.prepare("INSERT INTO sources(name,url,kind,enabled) VALUES(?,?,?,1)")
+        .bind(data.name.trim(), data.url.trim(), kind).run();
       return json({ ok: true });
     } catch {
       return json({ error: "این منبع قبلاً ثبت شده یا نشانی آن نامعتبر است." }, 409);
@@ -405,7 +412,7 @@ async function getApi(request, env) {
     return json({ ok: true });
   }
   if (url.pathname === "/api/posts" && request.method === "GET") {
-    const result = await env.DB.prepare("SELECT id,title,body,status,source_url,created_at FROM posts ORDER BY id DESC LIMIT 50").all();
+    const result = await env.DB.prepare("SELECT id,title,body,status,source_url,created_at,media_json,priority FROM posts ORDER BY id DESC LIMIT 50").all();
     return json(result.results || []);
   }
   if (url.pathname === "/api/run" && request.method === "POST") return json(await poll(env, true));
@@ -416,7 +423,7 @@ async function getApi(request, env) {
     const allowed = ["eitaa","bale","rubika"];
     const targets = Array.isArray(data.platforms) ? [...new Set(data.platforms.filter(x => allowed.includes(x)))] : [];
     if (!id || !targets.length) return json({ error: "شناسه خبر و حداقل یک مقصد معتبر لازم است." }, 400);
-    const row = await env.DB.prepare("SELECT id,title,body FROM posts WHERE id=?").bind(id).first();
+    const row = await env.DB.prepare("SELECT id,title,body,media_json,priority FROM posts WHERE id=?").bind(id).first();
     if (!row) return json({ error: "خبر پیدا نشد." }, 404);
     const config = await settings(env.DB);
     return json({ post_id: id, results: await publishPost(env, row, config, targets) });
